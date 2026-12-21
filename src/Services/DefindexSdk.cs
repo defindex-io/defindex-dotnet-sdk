@@ -1,3 +1,4 @@
+using StellarDotnetSdk;
 using StellarDotnetSdk.Soroban;
 using StellarDotnetSdk.Operations;
 using StellarDotnetSdk.Transactions;
@@ -435,8 +436,70 @@ public class DefindexSdk : IDefindexSdk
         return transaction;
     }
 
+    public async Task<Transaction> CreateMigrateTransaction(
+        string toVault,
+        string from,
+        int slippageBps = VaultMigration.DefaultSlippageBps)
+    {
+        if (!StrKey.IsValidEd25519PublicKey(from))
+        {
+            throw new ArgumentException("Only Stellar accounts (G...) can migrate.", nameof(from));
+        }
+        if (!StrKey.IsValidContractId(toVault) || toVault == ContractId)
+        {
+            throw new ArgumentException("The target must be a vault contract (C...) other than the source vault.", nameof(toVault));
+        }
+        VaultMigration.EnsureValidSlippage(slippageBps);
+
+        var operation = await BuildMigrateOperation(toVault, from, slippageBps);
+        var account = await _server.GetAccount(from);
+        var transaction = new TransactionBuilder(account)
+            .AddOperation(operation)
+            .Build();
+        var simulatedTransaction = await _server.SimulateTransaction(transaction);
+        if (simulatedTransaction.Error != null || simulatedTransaction.Results == null || simulatedTransaction.Results.Length == 0)
+        {
+            throw new Exception($"Error creating migrate transaction: {simulatedTransaction.Error}");
+        }
+        return transaction;
+    }
+
+    internal async Task<InvokeContractOperation> BuildMigrateOperation(string toVault, string from, int slippageBps)
+    {
+        var network = _server.GetNetwork();
+        var userShares = ReadInt128("balance", new ScAccountId(from));
+        var fromAssets = GetVaultAssets(ContractId);
+        var toAssets = GetVaultAssets(toVault);
+        await Task.WhenAll(network, userShares, fromAssets, toAssets);
+
+        VaultMigration.EnsureSameAssets(fromAssets.Result, toAssets.Result);
+        var shares = userShares.Result;
+        if (shares <= 0)
+        {
+            throw new InvalidOperationException($"{from} holds no shares in {ContractId}.");
+        }
+
+        var amounts = VaultMigration.ApplySlippage(await GetAssetAmountsPerShares(shares), slippageBps);
+        if (amounts.Any(amount => amount <= 0))
+        {
+            throw new InvalidOperationException("The position is too small to migrate: it rounds to zero after slippage.");
+        }
+
+        var invocations = VaultMigration.BuildInvocations(ContractId, toVault, from, shares, amounts);
+        return StellarRouter.BuildExec(StellarRouter.AddressFor(network.Result.Passphrase), from, invocations);
+    }
+
     private async Task<BigInteger> ReadInt128(string method, params SCVal[] args) =>
         DefindexResponseParser.ToBigInteger((SCInt128)await ReadContract(ContractId, method, args));
+
+    private async Task<List<string>> GetVaultAssets(string vault)
+    {
+        var assets = (SCVec)await ReadContract(vault, "get_assets");
+        return assets.InnerValue
+            .Select(asset => ((SCMap)asset).Entries.Single(entry => entry.Key is SCSymbol { InnerValue: "address" }))
+            .Select(entry => ((ScContractId)entry.Value).InnerValue)
+            .ToList();
+    }
 
     private async Task<SCVal> ReadContract(string contract, string method, params SCVal[] args)
     {

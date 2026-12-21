@@ -118,8 +118,23 @@ public class DefindexResponseParser
         }
         return managedFundsResults;
     }
+    // withdraw returns only the amounts paid, not the shares burned, so SharesChanged carries their sum.
+    private static TransactionResult ParseWithdrawal(SCVec withdrawal, string txHash)
+    {
+        var amounts = withdrawal.InnerValue.Select(amount => ToBigInteger((SCInt128)amount)).ToList();
+        return new TransactionResult(true, txHash, amounts, amounts.Aggregate(BigInteger.Zero, BigInteger.Add));
+    }
+
     public static List<TransactionResult> ParseSubmittedTransaction(SCVal result, string txHash)
     {
+        if (result is SCVec { InnerValue: [SCVec withdrawal, SCVec deposit] })
+        {
+            // A migration returns one result per leg: the withdrawal, then the deposit.
+            return new List<TransactionResult> { ParseWithdrawal(withdrawal, txHash) }
+                .Concat(ParseSubmittedTransaction(deposit, txHash))
+                .ToList();
+        }
+
         List<BigInteger> Amounts = new List<BigInteger>();
         BigInteger SharesChanged = 0;
         var res = result.ToXdr().Vec.InnerValue;
@@ -135,12 +150,7 @@ public class DefindexResponseParser
         }
         else if (res.Length == 1)
         {
-            foreach (var i in res)
-            {
-                var amount = (SCInt128)SCInt128.FromSCValXdr(i);
-                SharesChanged += ToBigInteger(amount);
-                Amounts.Add(ToBigInteger(amount));
-            }
+            return new List<TransactionResult> { ParseWithdrawal((SCVec)result, txHash) };
         }
         else
         {
