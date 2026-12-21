@@ -21,8 +21,6 @@ public class DefindexSdk : IDefindexSdk
     private readonly ScContractId _contractId;
     private readonly SorobanServer _server;
 
-    private const int ScaleFactor = 10000000;
-
     public DefindexSdk(string contractId, SorobanServer server)
     {
         _contractId = new ScContractId(contractId);
@@ -389,18 +387,26 @@ public class DefindexSdk : IDefindexSdk
         return assetAmounts;
     }
 
+    /// <summary>
+    /// Shares to burn to withdraw at least <paramref name="assetAmount"/> of the vault's first asset.
+    /// </summary>
     public async Task<BigInteger> FromAssetToShares(
         BigInteger assetAmount
         )
     {
-        var assetAmountsPerShares = await GetAssetAmountsPerShares(ScaleFactor);
-        if (assetAmountsPerShares == null || assetAmountsPerShares.Count == 0)
+        var totalShares = await ReadInt128("total_supply");
+        if (totalShares <= 0)
         {
-            throw new Exception("Failed to get asset amounts per shares.");
+            throw new InvalidOperationException("The vault has no shares.");
         }
-        BigInteger sharesAmount = assetAmount * assetAmountsPerShares[0] / ScaleFactor;
-
-        return sharesAmount;
+        // Valuing the whole supply gives the vault's funds net of fees, as withdraw computes them.
+        var managedAmount = (await GetAssetAmountsPerShares(totalShares))[0];
+        if (managedAmount <= 0)
+        {
+            throw new InvalidOperationException("The vault holds no funds.");
+        }
+        // Rounded up: withdraw rounds down, so rounding down here would pay less than requested.
+        return (assetAmount * totalShares + managedAmount - 1) / managedAmount;
     }
 
     public async Task<Transaction> CreateWithdrawUnderlyingTx(
@@ -427,5 +433,16 @@ public class DefindexSdk : IDefindexSdk
             from
         );
         return transaction;
+    }
+
+    private async Task<BigInteger> ReadInt128(string method, params SCVal[] args) =>
+        DefindexResponseParser.ToBigInteger((SCInt128)await ReadContract(ContractId, method, args));
+
+    private async Task<SCVal> ReadContract(string contract, string method, params SCVal[] args)
+    {
+        var response = await Helpers.CallContractMethod(contract, method, args, _server);
+        var xdr = response?.Results?.FirstOrDefault()?.Xdr
+            ?? throw new Exception($"{method} on {contract} returned no value.");
+        return SCVal.FromXdrBase64(xdr);
     }
 }
