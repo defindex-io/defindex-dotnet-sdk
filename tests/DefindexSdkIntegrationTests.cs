@@ -531,6 +531,62 @@ namespace DeFindex.Sdk.Tests
             Assert.True(result >= 0);
         }
 
+        [Fact]
+        [Trait("Category", "Integration")]
+        public async Task CreateMigrateTransaction_Integration_ShouldMoveTheWholePosition()
+        {
+            var keypair = KeyPair.Random();
+            await _fixture.EnsureAccountFunded(keypair);
+            var user = keypair.AccountId;
+            var target = new DefindexSdk(_fixture.TargetVaultAddress, _sorobanServer);
+            const ulong deposited = 100_0000000;
+            await SignAndSubmit(await _defindexSdk.CreateDepositTransaction([deposited], [deposited], user, true), keypair);
+            var sourceShares = (await _defindexSdk.GetUserShares(user)).Shares;
+            Assert.True(sourceShares > 0);
+
+            var response = await SignAndSubmit(await _defindexSdk.CreateMigrateTransaction(target.ContractId, user), keypair);
+
+            var legs = await _defindexSdk.ParseTransactionResponse(response);
+            Assert.Equal(2, legs.Count);
+            var withdrawn = Assert.Single(legs[0].Amounts);
+            var redeposited = Assert.Single(legs[1].Amounts);
+            Assert.InRange(redeposited, withdrawn * 998 / 1000, withdrawn);
+            Assert.Equal(0ul, (await _defindexSdk.GetUserShares(user)).Shares);
+            Assert.Equal(legs[1].SharesChanged, (await target.GetUserShares(user)).Shares);
+        }
+
+        [Fact]
+        [Trait("Category", "Integration")]
+        public async Task CreateWithdrawUnderlyingTx_Integration_ShouldPayTheRequestedAmount()
+        {
+            var keypair = KeyPair.Random();
+            await _fixture.EnsureAccountFunded(keypair);
+            var user = keypair.AccountId;
+            await SignAndSubmit(await _defindexSdk.CreateDepositTransaction([100_0000000], [100_0000000], user, true), keypair);
+            BigInteger requested = 40_0000000;
+
+            var response = await SignAndSubmit(await _defindexSdk.CreateWithdrawUnderlyingTx(requested, 10, user), keypair);
+
+            var paid = Assert.Single(Assert.Single(await _defindexSdk.ParseTransactionResponse(response)).Amounts);
+            Assert.InRange(paid, requested * 999 / 1000, requested * 1001 / 1000);
+        }
+
+        private async Task<GetTransactionResponse> SignAndSubmit(StellarDotnetSdk.Transactions.Transaction transaction, KeyPair keypair)
+        {
+            var simulation = await _sorobanServer.SimulateTransaction(transaction);
+            Assert.Null(simulation.Error);
+            transaction.SetSorobanTransactionData(simulation.SorobanTransactionData!);
+            transaction.SetSorobanAuthorization(simulation.SorobanAuthorization!);
+            transaction.AddResourceFee(simulation.MinResourceFee!.Value + 100_000);
+            transaction.Sign(keypair, Network.Test());
+
+            var submitted = await _sorobanServer.SendTransaction(transaction);
+            var response = await CheckTransactionStatus(_sorobanServer, submitted.Hash);
+            Assert.Equal(GetTransactionResponse.TransactionStatus.SUCCESS, response.Status);
+            Console.WriteLine($"Submitted {submitted.Hash}");
+            return response;
+        }
+
         /// <summary>
         /// Helper method to check transaction status, similar to Program.cs
         /// </summary>
@@ -582,6 +638,7 @@ namespace DeFindex.Sdk.Tests
     {
         public string TestnetUrl { get; }
         public string VaultAddress { get; }
+        public string TargetVaultAddress { get; }
         public KeyPair TestUserKeypair { get; }
         public SorobanServer TestServer { get; }
 
@@ -591,7 +648,10 @@ namespace DeFindex.Sdk.Tests
             Env.Load();
             
             TestnetUrl = Env.GetString("TESTNET_RPC_URL") ?? "https://soroban-testnet.stellar.org/";
-            VaultAddress = Env.GetString("TEST_VAULT_ADDRESS") ?? "CAQTQIWPQUID3Z4KK5FNS3DG752KJBNZWAAQXPYZOHCWNJUPM43IDWUB";
+            VaultAddress = Env.GetString("TEST_VAULT_ADDRESS") ?? "CCLV4H7WTLJQ7ATLHBBQV2WW3OINF3FOY5XZ7VPHZO7NH3D2ZS4GFSF6";
+            
+            // Any other vault holding the same asset as VaultAddress.
+            TargetVaultAddress = Env.GetString("TEST_TARGET_VAULT_ADDRESS") ?? "CA5JMM63NXRPARRAIM5KBJ6F2P46QMPBUFTBYTQJRMOIFLIT53QXUR3D";
             
             var userSecret = Env.GetString("TEST_USER_SECRET");
             TestUserKeypair = !string.IsNullOrEmpty(userSecret) 

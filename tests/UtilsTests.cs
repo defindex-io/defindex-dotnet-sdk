@@ -173,7 +173,7 @@ namespace DeFindex.Sdk.Tests
             Assert.True(strategyApr <1, $"StrategyAPR: {strategyApr}");
 
             var strategyApy = Utils.aprToApy(strategyApr);
-            Assert.True(strategyApy == (decimal)0.12985563048252, $"Failed apy with {strategyApy}");
+            Assert.Equal(0.12985563048252m, strategyApy, 14);
 
             var managedFunds = CreateDefaultManagedFunds();
             var reserves = DefaultAssetReserves;

@@ -77,7 +77,7 @@ class Program
         var sorobanServerUrl = network == "mainnet" ? Env.GetString("MAINNET_RPC_URL") ?? "https://soroban-testnet.stellar.org/" : Env.GetString("TESTNET_RPC_URL") ?? "https://soroban-testnet.stellar.org/";
         var soroban_server = new SorobanServer(sorobanServerUrl);
 
-        var vault_string = "CAQTQIWPQUID3Z4KK5FNS3DG752KJBNZWAAQXPYZOHCWNJUPM43IDWUB";
+        var vault_string = "CCLV4H7WTLJQ7ATLHBBQV2WW3OINF3FOY5XZ7VPHZO7NH3D2ZS4GFSF6";
         var vaultInstance = new DefindexSdk(vault_string, soroban_server);
 
         var userKeypair = KeyPair.FromSecretSeed(Env.GetString("USER_SECRET")) ?? null;
