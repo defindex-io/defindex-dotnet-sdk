@@ -206,7 +206,9 @@ public async Task<List<TransactionResult>> ParseTransactionResponse(GetTransacti
     - `IsSuccess`: Boolean indicating if the transaction succeeded.
     - `TransactionHash`: The hash of the submitted transaction (if successful).
     - `Amounts`: An array of amounts deposited or withdrawn.
-    - `SharesChanged`: The amount of shares minted or burned.
+    - `SharesChanged`: The shares minted by a deposit. A withdrawal does not report the shares it burned, so there it is the total amount withdrawn.
+
+A migration returns two results: the withdrawal, then the deposit.
 
 ---
 
@@ -267,6 +269,46 @@ public async Task<Transaction> CreateWithdrawUnderlyingTx(
 
 ---
 
+### **10. CreateMigrateTransaction**
+
+Creates an unsigned transaction that moves a user's **entire** position from this vault to another one. The withdrawal and the deposit go through the Stellar Router in a single transaction, so both happen or neither does.
+
+**Method Signature:**
+
+```C#
+public async Task<Transaction> CreateMigrateTransaction(
+    string toVault,
+    string from,
+    int slippageBps = 10
+)
+```
+
+**Inputs:**
+- `toVault`: The vault that receives the position. It must hold the same assets as this vault, in the same order.
+- `from`: The account (`G...`) that owns the shares and signs the transaction. Contract accounts are not supported.
+- `slippageBps`: Part of the withdrawn funds left in the user's wallet, in basis points (10 = 0.1%). It keeps the migration from reverting if the share price drops slightly before you submit.
+
+**Returns:**
+- `Transaction`: The unsigned migration transaction. Simulate, sign and submit it like a deposit (see [SDK Usage](#sdk-usage)).
+
+**Throws:**
+- `ArgumentException`: an address is invalid, or both vaults are the same.
+- `ArgumentOutOfRangeException`: `slippageBps` is not between 0 and 10000.
+- `InvalidOperationException`: the user has no shares, the vaults hold different assets, or the position is too small.
+- `NotSupportedException`: the RPC server is not on mainnet or testnet.
+
+**Example:**
+
+```C#
+var sourceVault = new DefindexSdk("CXX...XXX", sorobanServer);
+var transaction = await sourceVault.CreateMigrateTransaction("CYY...YYY", keypair.AccountId);
+// Simulate, sign and submit, then:
+var legs = await sourceVault.ParseTransactionResponse(checkedTx);
+// legs[0] is the withdrawal, legs[1] the deposit; legs[1].SharesChanged are the new shares.
+```
+
+---
+
 ## **Data Models**
 
 ### VaultShares
@@ -322,6 +364,7 @@ public sealed record TransactionResult(
 | `GetVaultAPY()` | Retrieves the current estimated APY for the vault |
 | `GetAssetAmountsPerShares(BigInteger vaultShares)` | Converts vault shares to underlying asset amounts |
 | `CreateWithdrawUnderlyingTx(BigInteger withdrawAmount, int toleranceBPS, string from)` | Creates an unsigned transaction to withdraw underlying assets from a vault |
+| `CreateMigrateTransaction(string toVault, string from, int slippageBps)` | Creates an unsigned transaction to move a whole position to another vault |
 
 ## Development & upgrade guide,
 
@@ -341,6 +384,8 @@ dotnet build
 
 ```bash
 dotnet test
+# Without the tests that need the Stellar testnet
+dotnet test --filter "Category!=Integration&Category!=Performance"
 ```
 
 If you need to update dependencies, just edit the `*.csproj` files and run `dotnet restore` again.

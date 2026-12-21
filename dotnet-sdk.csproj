@@ -13,18 +13,20 @@
     
     <!-- Package Information -->
     <PackageId>DeFindex.Sdk</PackageId>
-    <Version>0.3.1</Version>
+    <Version>0.4.0</Version>
     <Authors>paltalabs</Authors>
     <Company>paltalabs</Company>
     <Description>Defindex core SDK.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <RepositoryUrl>https://github.com/paltalabs/defindex</RepositoryUrl>
+    <RepositoryUrl>https://github.com/defindex-io/defindex-dotnet-sdk</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>Defindex;SDK;.Net;Paltalabs;Stellar</PackageTags>
-    <PackageProjectUrl>https://github.com/paltalabs/defindex/tree/main/packages/dotnet-sdk</PackageProjectUrl>
+    <PackageProjectUrl>https://github.com/defindex-io/defindex-dotnet-sdk</PackageProjectUrl>
     <PackageReleaseNotes>
-      • Updated stellar-dotnet-sdk to version 14.0.1
+      • Added CreateMigrateTransaction, which moves a whole position to another vault in one transaction
+      • Fixed CreateWithdrawUnderlyingTx and FromAssetToShares, which multiplied by the share price instead of dividing and withdrew more than requested
+      • Updated stellar-dotnet-sdk to version 17.0.0 (Protocol 30). Recompile, and check its 15.0 to 17.0 breaking changes if you use it directly
     </PackageReleaseNotes>
   </PropertyGroup>
 
