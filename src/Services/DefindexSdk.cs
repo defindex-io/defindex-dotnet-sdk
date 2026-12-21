@@ -22,6 +22,9 @@ public class DefindexSdk : IDefindexSdk
     private readonly ScContractId _contractId;
     private readonly SorobanServer _server;
 
+    private const int MaxSupplyReads = 5;
+    private const string AmountOverTotalSupply = "Error(Contract, #124)";
+
     public DefindexSdk(string contractId, SorobanServer server)
     {
         _contractId = new ScContractId(contractId);
@@ -395,19 +398,36 @@ public class DefindexSdk : IDefindexSdk
         BigInteger assetAmount
         )
     {
-        var totalShares = await ReadInt128("total_supply");
-        if (totalShares <= 0)
-        {
-            throw new InvalidOperationException("The vault has no shares.");
-        }
-        // Valuing the whole supply gives the vault's funds net of fees, as withdraw computes them.
-        var managedAmount = (await GetAssetAmountsPerShares(totalShares))[0];
+        var (totalShares, managedAmount) = await ReadSupplyAndFunds();
         if (managedAmount <= 0)
         {
             throw new InvalidOperationException("The vault holds no funds.");
         }
         // Rounded up: withdraw rounds down, so rounding down here would pay less than requested.
         return (assetAmount * totalShares + managedAmount - 1) / managedAmount;
+    }
+
+    /// <summary>
+    /// Valuing the whole supply gives the vault's funds net of fees, as withdraw computes them.
+    /// </summary>
+    private async Task<(BigInteger TotalShares, BigInteger ManagedAmount)> ReadSupplyAndFunds()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var totalShares = await ReadInt128("total_supply");
+            if (totalShares <= 0)
+            {
+                throw new InvalidOperationException("The vault has no shares.");
+            }
+            try
+            {
+                return (totalShares, (await GetAssetAmountsPerShares(totalShares))[0]);
+            }
+            catch (Exception e) when (attempt < MaxSupplyReads && e.Message.Contains(AmountOverTotalSupply))
+            {
+                // Someone withdrew between the two reads, so the supply is now smaller: read it again.
+            }
+        }
     }
 
     public async Task<Transaction> CreateWithdrawUnderlyingTx(

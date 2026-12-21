@@ -9,6 +9,9 @@ using StellarDotnetSdk.Transactions;
 
 namespace DeFindex.Sdk.Tests;
 
+/// <summary>Thrown by a reply to make the simulation fail with this error.</summary>
+internal sealed class ContractCallException(string message) : Exception(message);
+
 /// <summary>
 /// Answers getNetwork and simulateTransaction in memory. Each simulated call is resolved by
 /// contract and function name, so tests state only the vault reads they depend on.
@@ -71,6 +74,13 @@ internal sealed class FakeVaultRpc : HttpMessageHandler
         {
             return new { latestLedger = 1, error = $"No reply for {call.FunctionName.InnerValue} on {contract}" };
         }
-        return new { latestLedger = 1, results = new[] { new { auth = Array.Empty<string>(), xdr = reply(call.Args).ToXdrBase64() } } };
+        try
+        {
+            return new { latestLedger = 1, results = new[] { new { auth = Array.Empty<string>(), xdr = reply(call.Args).ToXdrBase64() } } };
+        }
+        catch (ContractCallException e)
+        {
+            return new { latestLedger = 1, error = e.Message };
+        }
     }
 }
