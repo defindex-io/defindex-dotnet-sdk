@@ -138,4 +138,20 @@ public interface IDefindexSdk
         int toleranceBPS,
         string from
     );
+
+    /// <summary>
+    /// Creates an unsigned transaction that moves a user's entire position from this vault to another one.
+    /// The withdrawal and the deposit happen together or not at all. Both vaults must hold the same assets
+    /// in the same order.
+    /// </summary>
+    /// <param name="toVault">The vault that receives the position</param>
+    /// <param name="from">The account (G...) that owns the shares and signs the transaction</param>
+    /// <param name="slippageBps">
+    /// Part of the withdrawn funds left in the user's wallet, in basis points, so a small drop in the share
+    /// price before submission does not revert the migration. Defaults to 10 (0.1%)
+    /// </param>
+    Task<Transaction> CreateMigrateTransaction(
+        string toVault,
+        string from,
+        int slippageBps = 10);
 }

@@ -14,7 +14,7 @@ namespace DeFindex.Sdk.Tests
     /// </summary>
     public class DefindexSdkBasicTests
     {
-        private readonly string _testVaultAddress = "CAQTQIWPQUID3Z4KK5FNS3DG752KJBNZWAAQXPYZOHCWNJUPM43IDWUB";
+        private readonly string _testVaultAddress = "CCLV4H7WTLJQ7ATLHBBQV2WW3OINF3FOY5XZ7VPHZO7NH3D2ZS4GFSF6";
 
         [Fact]
         public void Constructor_ValidParameters_ShouldCreateInstance()

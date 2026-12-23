@@ -1,3 +1,4 @@
+using StellarDotnetSdk;
 using StellarDotnetSdk.Soroban;
 using StellarDotnetSdk.Operations;
 using StellarDotnetSdk.Transactions;
@@ -21,7 +22,8 @@ public class DefindexSdk : IDefindexSdk
     private readonly ScContractId _contractId;
     private readonly SorobanServer _server;
 
-    private const int ScaleFactor = 10000000;
+    private const int MaxSupplyReads = 5;
+    private const string AmountOverTotalSupply = "Error(Contract, #124)";
 
     public DefindexSdk(string contractId, SorobanServer server)
     {
@@ -389,18 +391,43 @@ public class DefindexSdk : IDefindexSdk
         return assetAmounts;
     }
 
+    /// <summary>
+    /// Shares to burn to withdraw at least <paramref name="assetAmount"/> of the vault's first asset.
+    /// </summary>
     public async Task<BigInteger> FromAssetToShares(
         BigInteger assetAmount
         )
     {
-        var assetAmountsPerShares = await GetAssetAmountsPerShares(ScaleFactor);
-        if (assetAmountsPerShares == null || assetAmountsPerShares.Count == 0)
+        var (totalShares, managedAmount) = await ReadSupplyAndFunds();
+        if (managedAmount <= 0)
         {
-            throw new Exception("Failed to get asset amounts per shares.");
+            throw new InvalidOperationException("The vault holds no funds.");
         }
-        BigInteger sharesAmount = assetAmount * assetAmountsPerShares[0] / ScaleFactor;
+        // Rounded up: withdraw rounds down, so rounding down here would pay less than requested.
+        return (assetAmount * totalShares + managedAmount - 1) / managedAmount;
+    }
 
-        return sharesAmount;
+    /// <summary>
+    /// Valuing the whole supply gives the vault's funds net of fees, as withdraw computes them.
+    /// </summary>
+    private async Task<(BigInteger TotalShares, BigInteger ManagedAmount)> ReadSupplyAndFunds()
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var totalShares = await ReadInt128("total_supply");
+            if (totalShares <= 0)
+            {
+                throw new InvalidOperationException("The vault has no shares.");
+            }
+            try
+            {
+                return (totalShares, (await GetAssetAmountsPerShares(totalShares))[0]);
+            }
+            catch (Exception e) when (attempt < MaxSupplyReads && e.Message.Contains(AmountOverTotalSupply))
+            {
+                // Someone withdrew between the two reads, so the supply is now smaller: read it again.
+            }
+        }
     }
 
     public async Task<Transaction> CreateWithdrawUnderlyingTx(
@@ -427,5 +454,78 @@ public class DefindexSdk : IDefindexSdk
             from
         );
         return transaction;
+    }
+
+    public async Task<Transaction> CreateMigrateTransaction(
+        string toVault,
+        string from,
+        int slippageBps = VaultMigration.DefaultSlippageBps)
+    {
+        if (!StrKey.IsValidEd25519PublicKey(from))
+        {
+            throw new ArgumentException("Only Stellar accounts (G...) can migrate.", nameof(from));
+        }
+        if (!StrKey.IsValidContractId(toVault) || toVault == ContractId)
+        {
+            throw new ArgumentException("The target must be a vault contract (C...) other than the source vault.", nameof(toVault));
+        }
+        VaultMigration.EnsureValidSlippage(slippageBps);
+
+        var operation = await BuildMigrateOperation(toVault, from, slippageBps);
+        var account = await _server.GetAccount(from);
+        var transaction = new TransactionBuilder(account)
+            .AddOperation(operation)
+            .Build();
+        var simulatedTransaction = await _server.SimulateTransaction(transaction);
+        if (simulatedTransaction.Error != null || simulatedTransaction.Results == null || simulatedTransaction.Results.Length == 0)
+        {
+            throw new Exception($"Error creating migrate transaction: {simulatedTransaction.Error}");
+        }
+        return transaction;
+    }
+
+    internal async Task<InvokeContractOperation> BuildMigrateOperation(string toVault, string from, int slippageBps)
+    {
+        var network = _server.GetNetwork();
+        var userShares = ReadInt128("balance", new ScAccountId(from));
+        var fromAssets = GetVaultAssets(ContractId);
+        var toAssets = GetVaultAssets(toVault);
+        await Task.WhenAll(network, userShares, fromAssets, toAssets);
+
+        VaultMigration.EnsureSameAssets(fromAssets.Result, toAssets.Result);
+        var shares = userShares.Result;
+        if (shares <= 0)
+        {
+            throw new InvalidOperationException($"{from} holds no shares in {ContractId}.");
+        }
+
+        var amounts = VaultMigration.ApplySlippage(await GetAssetAmountsPerShares(shares), slippageBps);
+        if (amounts.Any(amount => amount <= 0))
+        {
+            throw new InvalidOperationException("The position is too small to migrate: it rounds to zero after slippage.");
+        }
+
+        var invocations = VaultMigration.BuildInvocations(ContractId, toVault, from, shares, amounts);
+        return StellarRouter.BuildExec(StellarRouter.AddressFor(network.Result.Passphrase), from, invocations);
+    }
+
+    private async Task<BigInteger> ReadInt128(string method, params SCVal[] args) =>
+        DefindexResponseParser.ToBigInteger((SCInt128)await ReadContract(ContractId, method, args));
+
+    private async Task<List<string>> GetVaultAssets(string vault)
+    {
+        var assets = (SCVec)await ReadContract(vault, "get_assets");
+        return assets.InnerValue
+            .Select(asset => ((SCMap)asset).Entries.Single(entry => entry.Key is SCSymbol { InnerValue: "address" }))
+            .Select(entry => ((ScContractId)entry.Value).InnerValue)
+            .ToList();
+    }
+
+    private async Task<SCVal> ReadContract(string contract, string method, params SCVal[] args)
+    {
+        var response = await Helpers.CallContractMethod(contract, method, args, _server);
+        var xdr = response?.Results?.FirstOrDefault()?.Xdr
+            ?? throw new Exception($"{method} on {contract} returned no value.");
+        return SCVal.FromXdrBase64(xdr);
     }
 }
